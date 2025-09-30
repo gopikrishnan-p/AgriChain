@@ -14,11 +14,15 @@ const logger = require('./utils/logger');
 const { ErrorHandler, createResponse } = require('./middleware/errorHandler');
 const DatabaseService = require('./services/databaseService');
 
-// Import routes
-const authRoutes = require('./routes/auth');
-const farmerRoutes = require('./routes/farmer');
-const buyerRoutes = require('./routes/buyer');
-const consumerRoutes = require('./routes/consumer');
+// Import routes (using simplified versions to test routing)
+const authRoutes = require('./routes/auth-simple');
+const farmerRoutes = require('./routes/farmer-simple');
+const buyerRoutes = require('./routes/buyer-simple');
+const consumerRoutes = require('./routes/consumer-simple');
+// const cropRoutes = require('./routes/crop');
+// const paymentRoutes = require('./routes/payment');
+// const qrRoutes = require('./routes/qr');
+// const certificationRoutes = require('./routes/certification');
 
 // Initialize Express app
 const app = express();
@@ -214,11 +218,64 @@ app.get('/api', (req, res) => {
   });
 });
 
-// Mount API routes
+// Mount API routes (v1 versioned) - simplified versions for testing
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/farmer', farmerRoutes);
 app.use('/api/v1/buyer', buyerRoutes);
 app.use('/api/v1/consumer', consumerRoutes);
+// app.use('/api/v1/crops', cropRoutes);
+// app.use('/api/v1/payments', paymentRoutes);
+// app.use('/api/v1/qr', qrRoutes);
+// app.use('/api/v1/certifications', certificationRoutes);
+
+// Mount API routes (backward compatibility - no version prefix) - simplified versions for testing
+app.use('/api/auth', authRoutes);
+app.use('/api/farmer', farmerRoutes);
+app.use('/api/buyer', buyerRoutes);
+app.use('/api/consumer', consumerRoutes);
+// app.use('/api/crops', cropRoutes);
+// app.use('/api/payments', paymentRoutes);
+// app.use('/api/qr', qrRoutes);
+// app.use('/api/certifications', certificationRoutes);
+
+// ===== ROUTE DEBUGGING =====
+
+// List all available routes (helpful for debugging)
+app.get('/api/routes', (req, res) => {
+  const routes = [];
+  
+  app._router.stack.forEach((middleware) => {
+    if (middleware.route) {
+      // Direct route
+      routes.push({
+        path: middleware.route.path,
+        methods: Object.keys(middleware.route.methods)
+      });
+    } else if (middleware.name === 'router') {
+      // Router middleware
+      middleware.handle.stack.forEach((handler) => {
+        if (handler.route) {
+          const fullPath = middleware.regexp.source
+            .replace('\\/?', '')
+            .replace('(?=\\/|$)', '')
+            .replace(/\\/g, '')
+            .replace('^', '') + handler.route.path;
+          
+          routes.push({
+            path: fullPath.replace(/\$.*/, ''),
+            methods: Object.keys(handler.route.methods)
+          });
+        }
+      });
+    }
+  });
+  
+  createResponse.success(res, 'Available API routes', {
+    totalRoutes: routes.length,
+    routes: routes.sort((a, b) => a.path.localeCompare(b.path)),
+    note: 'This endpoint helps debug available routes'
+  });
+});
 
 // ===== API DOCUMENTATION =====
 
