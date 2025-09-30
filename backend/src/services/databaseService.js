@@ -19,7 +19,7 @@ class DatabaseService {
    */
   async connect() {
     try {
-      const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/agrichain';
+      const mongoUri = process.env.MONGO_URI || process.env.MONGODB_URI || 'mongodb://localhost:27017/agrichain';
       
       const options = {
         useNewUrlParser: true,

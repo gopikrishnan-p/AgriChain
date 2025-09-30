@@ -12,10 +12,11 @@ require('dotenv').config();
 // Import middleware and utilities
 const logger = require('./utils/logger');
 const { ErrorHandler, createResponse } = require('./middleware/errorHandler');
-const DatabaseService = require('./services/databaseService');
+// const DatabaseService = require('./services/databaseService');
+const DatabaseService = require('./services/mockDatabaseService');
 
-// Import routes (using simplified versions to test routing)
-const authRoutes = require('./routes/auth-simple');
+// Import routes (testing original auth with mock database)
+const authRoutes = require('./routes/auth');
 const farmerRoutes = require('./routes/farmer-simple');
 const buyerRoutes = require('./routes/buyer-simple');
 const consumerRoutes = require('./routes/consumer-simple');
