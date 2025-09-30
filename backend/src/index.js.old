@@ -1,0 +1,307 @@
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
+const rateLimit = require('express-rate-limit');
+const mongoSanitize = require('express-mongo-sanitize');
+const xss = require('xss-clean');
+const compression = require('compression');
+const path = require('path');
+require('dotenv').config();
+
+// Import services
+const AlgorandService = require('./services/algorandService');
+const DatabaseService = require('./services/databaseService');
+const logger = require('./utils/logger');
+
+// Import routes
+const authRoutes = require('./routes/auth');
+const farmerRoutes = require('./routes/farmer');
+const buyerRoutes = require('./routes/buyer');
+const consumerRoutes = require('./routes/consumer');
+const cropRoutes = require('./routes/crop');
+const paymentRoutes = require('./routes/payment');
+const certificationRoutes = require('./routes/certification');
+const qrRoutes = require('./routes/qr');
+
+// Import middleware
+const errorHandler = require('./middleware/errorHandler');
+const auth = require('./middleware/auth');
+
+class AgriChainServer {
+  constructor() {
+    this.app = express();
+    this.port = process.env.PORT || 5000;
+    this.algorandService = null;
+    this.databaseService = null;
+    
+    this.initializeServices();
+    this.setupMiddleware();
+    this.setupRoutes();
+    this.setupErrorHandling();
+  }
+
+  async initializeServices() {
+    try {
+      // Initialize Algorand service
+      this.algorandService = new AlgorandService();
+      
+      // Initialize Database service
+      this.databaseService = new DatabaseService();
+      await this.databaseService.connect();
+      
+      // Make services available to routes
+      this.app.locals.algorandService = this.algorandService;
+      this.app.locals.databaseService = this.databaseService;
+      
+      logger.info('✅ All services initialized successfully');
+    } catch (error) {
+      logger.error('❌ Failed to initialize services:', error);
+      process.exit(1);
+    }
+  }
+
+  setupMiddleware() {
+    // Security middleware
+    this.app.use(helmet({
+      crossOriginEmbedderPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          scriptSrc: ["'self'"],
+          imgSrc: ["'self'", "data:", "https:"],
+        },
+      },
+    }));
+
+    // CORS configuration
+    const corsOptions = {
+      origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : ['http://localhost:3000'],
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+      credentials: true,
+    };
+    this.app.use(cors(corsOptions));
+
+    // Rate limiting
+    const limiter = rateLimit({
+      windowMs: (process.env.RATE_LIMIT_WINDOW || 15) * 60 * 1000, // 15 minutes
+      max: process.env.RATE_LIMIT_MAX_REQUESTS || 100, // limit each IP to 100 requests per windowMs
+      message: {
+        error: 'Too many requests from this IP, please try again later',
+        retryAfter: '15 minutes'
+      },
+      standardHeaders: true,
+      legacyHeaders: false,
+    });
+    this.app.use('/api/', limiter);
+
+    // Body parsing middleware
+    this.app.use(express.json({ limit: '10mb' }));
+    this.app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+    // Data sanitization
+    this.app.use(mongoSanitize()); // Prevent NoSQL injection attacks
+    this.app.use(xss()); // Clean user input from malicious HTML
+
+    // Compression middleware
+    this.app.use(compression());
+
+    // Logging middleware
+    if (process.env.NODE_ENV !== 'test') {
+      this.app.use(morgan('combined', {
+        stream: {
+          write: (message) => logger.info(message.trim())
+        }
+      }));
+    }
+
+    // Static files
+    this.app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+    this.app.use('/docs', express.static(path.join(__dirname, '../docs')));
+  }
+
+  setupRoutes() {
+    // Health check endpoint
+    this.app.get('/health', (req, res) => {
+      res.json({
+        status: 'OK',
+        timestamp: new Date().toISOString(),
+        version: process.env.npm_package_version || '1.0.0',
+        environment: process.env.NODE_ENV || 'development',
+        services: {
+          database: this.databaseService ? 'connected' : 'disconnected',
+          blockchain: this.algorandService ? 'connected' : 'disconnected'
+        }
+      });
+    });
+
+    // API routes
+    const apiVersion = process.env.API_VERSION || 'v1';
+    
+    this.app.use(`/api/${apiVersion}/auth`, authRoutes);
+    this.app.use(`/api/${apiVersion}/farmer`, auth.authenticate, farmerRoutes);
+    this.app.use(`/api/${apiVersion}/buyer`, auth.authenticate, buyerRoutes);
+    this.app.use(`/api/${apiVersion}/consumer`, consumerRoutes); // Public access for scanning
+    this.app.use(`/api/${apiVersion}/crops`, cropRoutes);
+    this.app.use(`/api/${apiVersion}/payments`, auth.authenticate, paymentRoutes);
+    this.app.use(`/api/${apiVersion}/certifications`, certificationRoutes);
+    this.app.use(`/api/${apiVersion}/qr`, qrRoutes);
+
+    // Blockchain status endpoint
+    this.app.get('/api/blockchain/status', async (req, res) => {
+      try {
+        const status = await this.algorandService.getNetworkStatus();
+        res.json(status);
+      } catch (error) {
+        res.status(500).json({ error: 'Failed to get blockchain status' });
+      }
+    });
+
+    // API documentation endpoint
+    this.app.get('/api/docs', (req, res) => {
+      res.json({
+        title: 'AgriChain API Documentation',
+        version: apiVersion,
+        description: 'Blockchain-powered crop traceability and farmer payment platform',
+        baseUrl: `${req.protocol}://${req.get('host')}/api/${apiVersion}`,
+        endpoints: {
+          auth: {
+            'POST /auth/register': 'Register new user (farmer/buyer)',
+            'POST /auth/login': 'User login',
+            'POST /auth/refresh': 'Refresh access token',
+            'POST /auth/logout': 'User logout'
+          },
+          farmer: {
+            'GET /farmer/profile': 'Get farmer profile',
+            'PUT /farmer/profile': 'Update farmer profile',
+            'POST /farmer/crops': 'Register new crop',
+            'GET /farmer/crops': 'Get farmer crops',
+            'PUT /farmer/crops/:id': 'Update crop status',
+            'GET /farmer/payments': 'Get payment history'
+          },
+          buyer: {
+            'GET /buyer/profile': 'Get buyer profile',
+            'PUT /buyer/profile': 'Update buyer profile',
+            'GET /buyer/crops': 'Browse available crops',
+            'POST /buyer/purchase': 'Purchase crop batch',
+            'GET /buyer/orders': 'Get purchase history',
+            'POST /buyer/payment': 'Setup payment terms'
+          },
+          consumer: {
+            'GET /consumer/crop/:qr': 'Get crop details by QR code',
+            'GET /consumer/trace/:id': 'Get crop traceability data',
+            'GET /consumer/verify/:cert': 'Verify certification'
+          },
+          crops: {
+            'GET /crops': 'List all crops (public)',
+            'GET /crops/:id': 'Get crop details',
+            'GET /crops/:id/history': 'Get crop supply chain history'
+          },
+          qr: {
+            'POST /qr/generate': 'Generate QR code for crop',
+            'GET /qr/:code': 'Get data by QR code',
+            'POST /qr/scan': 'Record QR code scan event'
+          }
+        }
+      });
+    });
+
+    // 404 handler for API routes
+    this.app.all('/api/*', (req, res) => {
+      res.status(404).json({
+        error: 'API endpoint not found',
+        message: `The requested endpoint ${req.method} ${req.path} does not exist`,
+        documentation: `${req.protocol}://${req.get('host')}/api/docs`
+      });
+    });
+
+    // Root endpoint
+    this.app.get('/', (req, res) => {
+      res.json({
+        message: '🌱 Welcome to AgriChain API',
+        description: 'Blockchain-powered crop traceability and farmer payment platform',
+        version: process.env.npm_package_version || '1.0.0',
+        documentation: `${req.protocol}://${req.get('host')}/api/docs`,
+        health: `${req.protocol}://${req.get('host')}/health`,
+        endpoints: {
+          api: `${req.protocol}://${req.get('host')}/api/${apiVersion}`,
+          docs: `${req.protocol}://${req.get('host')}/api/docs`,
+          health: `${req.protocol}://${req.get('host')}/health`
+        }
+      });
+    });
+  }
+
+  setupErrorHandling() {
+    // Global error handler
+    this.app.use(errorHandler);
+
+    // Handle uncaught exceptions
+    process.on('uncaughtException', (error) => {
+      logger.error('Uncaught Exception:', error);
+      process.exit(1);
+    });
+
+    // Handle unhandled promise rejections
+    process.on('unhandledRejection', (reason, promise) => {
+      logger.error('Unhandled Rejection at:', promise, 'reason:', reason);
+      process.exit(1);
+    });
+
+    // Graceful shutdown
+    process.on('SIGTERM', () => {
+      logger.info('SIGTERM received, shutting down gracefully');
+      this.shutdown();
+    });
+
+    process.on('SIGINT', () => {
+      logger.info('SIGINT received, shutting down gracefully');
+      this.shutdown();
+    });
+  }
+
+  async shutdown() {
+    try {
+      logger.info('Closing database connection...');
+      if (this.databaseService) {
+        await this.databaseService.disconnect();
+      }
+      
+      logger.info('AgriChain server shutdown complete');
+      process.exit(0);
+    } catch (error) {
+      logger.error('Error during shutdown:', error);
+      process.exit(1);
+    }
+  }
+
+  async start() {
+    try {
+      const server = this.app.listen(this.port, () => {
+        logger.info(`🚀 AgriChain server running on port ${this.port}`);
+        logger.info(`📚 API Documentation: http://localhost:${this.port}/api/docs`);
+        logger.info(`❤️  Health Check: http://localhost:${this.port}/health`);
+        logger.info(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
+        logger.info(`🔗 Algorand Network: ${process.env.ALGORAND_NETWORK || 'testnet'}`);
+      });
+
+      // Increase server timeout for blockchain operations
+      server.timeout = 60000; // 60 seconds
+
+      return server;
+    } catch (error) {
+      logger.error('Failed to start server:', error);
+      process.exit(1);
+    }
+  }
+}
+
+// Create and start server if this file is run directly
+if (require.main === module) {
+  const server = new AgriChainServer();
+  server.start();
+}
+
+module.exports = AgriChainServer;
